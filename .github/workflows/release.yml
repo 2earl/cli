@@ -2,6 +2,8 @@ name: release
 
 # When a version bump lands on main, tag it and publish a GitHub release with the packed CLI.
 # A version that is already tagged is left alone, so every other push to main does nothing.
+# Publishing runs in the `release` environment: main only, and every release is approved by the
+# owner before it runs. Only a new version asks for approval; the version check needs none.
 
 on:
   push:
@@ -16,12 +18,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: release
+  version:
+    name: version
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,22 +48,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  release:
+    name: release
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: steps.version.outputs.new == 'true'
         with:
           node-version: 22
           cache: npm
 
       - name: Verify
-        if: steps.version.outputs.new == 'true'
         run: |
           npm ci
           npm run typecheck
           npm test
-          test "$(node bin/2earl.js --version)" = "${{ steps.version.outputs.version }}"
+          test "$(node bin/2earl.js --version)" = "$VERSION"
 
       - name: Pack
-        if: steps.version.outputs.new == 'true'
         run: |
           npm pack --silent > packed.txt
           tarball="$(cat packed.txt)"
@@ -68,16 +84,14 @@ jobs:
           echo "tarball=$tarball" >> "$GITHUB_ENV"
 
       - name: Notes from the changelog
-        if: steps.version.outputs.new == 'true'
         run: |
-          version="${{ steps.version.outputs.version }}"
-          awk -v v="$version" '
+          awk -v v="$VERSION" '
             $0 ~ "^## " v " " { on = 1; next }
             on && /^## / { exit }
             on { print }
           ' CHANGELOG.md > notes.md
           if ! grep -q '[^[:space:]]' notes.md; then
-            echo "::error::CHANGELOG.md has no section for $version"
+            echo "::error::CHANGELOG.md has no section for $VERSION"
             exit 1
           fi
           {
@@ -85,19 +99,17 @@ jobs:
             echo '### Install'
             echo
             echo '```sh'
-            echo "npx github:2earl/cli#v$version login"
-            echo "npm install -g https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$tarball"
+            echo "npx github:2earl/cli#v$VERSION login"
+            echo "npm install -g https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$tarball"
             echo '```'
           } >> notes.md
 
       - name: Publish the release
-        if: steps.version.outputs.new == 'true'
         run: |
-          version="${{ steps.version.outputs.version }}"
-          gh release create "v$version" "$tarball" "$tarball.sha256" \
+          gh release create "v$VERSION" "$tarball" "$tarball.sha256" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "2earl CLI $version" \
+            --title "2earl CLI $VERSION" \
             --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
